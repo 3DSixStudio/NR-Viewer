@@ -901,10 +901,8 @@ class MainWindow(QMainWindow):
         return best
 
     def _default_uv(self, m):
-        c = m.uv_candidates()
-        pa = m.position_attr()
-        c = [a for a in c if pa is None or a.label != pa.label]
-        return c[0].label if c else None
+        a = m.default_uv_attr()
+        return a.label if a else None
 
     def _is_2d(self, m):
         pa = m.position_attr()

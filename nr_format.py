@@ -47,6 +47,10 @@ class NRAttr:
 
     @property
     def label(self):
+        # Ban rip OpenGL (vd BlueStacks/Nox) khong co ten semantic -> moi
+        # attribute deu ra "0", trung nhau. Dung offset de nhan la duy nhat.
+        if not self.name:
+            return f"ATTR@{self.offset}"
         return f"{self.name}{self.index}"
 
     @property
@@ -356,6 +360,36 @@ class NRMesh:
             return []
         return [a for a in b.attrs if a.comps == 2 and a.fmt in (0, 5)]
 
+    def _resolve_uv(self, attr):
+        """Kenh UV se dung that: neu khong co / sai kieu / hang so thi lay mac dinh."""
+        b = self.input
+        if b is None:
+            return None
+        if attr is not None and attr.comps == 2:
+            try:
+                d = b.read_attr(attr)
+                if d is not None and len(d) and np.ptp(d, axis=0).max() > 1e-6:
+                    return attr
+            except Exception:  # noqa
+                pass
+        alt = self.default_uv_attr()
+        return alt if alt is not None else attr
+
+    def default_uv_attr(self):
+        pa = self.position_attr()
+        c = [a for a in self.uv_candidates() if pa is None or a.offset != pa.offset]
+        b = self.input
+        if len(c) > 1 and b is not None and getattr(b, "raw", None) is not None:
+            # bo kenh hang so (vd toan (1,1)) dung truoc kenh UV that
+            for a in c:
+                try:
+                    d = b.read_attr(a)
+                    if len(d) and np.ptp(d, axis=0).max() > 1e-6:
+                        return a
+                except Exception:  # noqa
+                    pass
+        return c[0] if c else None
+
     def texture_path(self, slot_index=0):
         if not self.textures:
             return None
@@ -381,9 +415,7 @@ class NRMesh:
             pos = np.hstack([pos, np.zeros((len(pos), 1), np.float32)])
         pos = pos[:, :3]
         uvs = None
-        if uv_attr is None:
-            c = self.uv_candidates()
-            uv_attr = c[0] if c else None
+        uv_attr = self._resolve_uv(uv_attr)
         if uv_attr is not None:
             uvs = b.read_attr(uv_attr)
         idx = _clean_indices(b.indices, len(pos))
@@ -404,8 +436,15 @@ class NRMesh:
         P, I, U, C = [], [], [], []
         base = 0
         in_uv = None
-        if uv_attr_label is not None and self.input is not None:
-            in_uv = self.input.find(lambda a: a.label == uv_attr_label)
+        ib = self.input
+        if ib is not None:
+            if uv_attr_label is not None:
+                in_uv = ib.find(lambda a: a.label == uv_attr_label)
+            in_uv = self._resolve_uv(in_uv)
+        in_uv_data = ib.read_attr(in_uv) if in_uv is not None else None
+        in_idx = None
+        if in_uv_data is not None and ib.indices is not None and len(ib.indices):
+            in_idx = np.clip(np.asarray(ib.indices, np.int64), 0, max(len(in_uv_data) - 1, 0))
         # Mau doc tu buffer PostVs (color_buffer) - noi chua mau that, map 1:1
         # theo chi so dinh voi output dang dung de dung canh.
         full_col = None
@@ -436,10 +475,14 @@ class NRMesh:
                 pos = np.stack([x, y, -w], axis=1).astype(np.float32)
             P.append(pos)
             uv = None
-            # UV: lay tu input neu so dinh khop (instance lap lai input)
-            ib = self.input
-            if in_uv is not None and ib is not None and ib.vcount and ob.vcount % ib.vcount == 0:
-                uv = np.tile(ib.read_attr(in_uv), (ob.vcount // ib.vcount, 1))
+            if in_uv_data is not None:
+                nv = len(in_uv_data)
+                if nv and ob.vcount % nv == 0:
+                    # output giu nguyen thu tu dinh input (moi instance 1 lan)
+                    uv = np.tile(in_uv_data, (ob.vcount // nv, 1))
+                elif in_idx is not None and len(in_idx) and ob.vcount % len(in_idx) == 0:
+                    # output da bung index (OpenGL): dinh i cua output = input[indices[i]]
+                    uv = np.tile(in_uv_data[in_idx], (ob.vcount // len(in_idx), 1))
             U.append(uv if uv is not None else np.zeros((ob.vcount, 2), np.float32))
             if with_color:
                 col = None
